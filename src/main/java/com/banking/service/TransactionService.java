@@ -211,8 +211,7 @@ public class TransactionService {
     private TransactionResult applyDeposit(Connection conn, Transaction txn) throws SQLException {
         String accountId = txn.getDestAccountId();
 
-        Account account = accountRepo.findByIdForUpdate(conn, accountId)
-                .orElseThrow(() -> new AccountNotFoundException(accountId, txn.getTransactionId()));
+        Account account = lockAccountForUpdate(conn, accountId, txn.getTransactionId());
 
         validateAccountActive(account, txn.getTransactionId());
 
@@ -236,8 +235,7 @@ public class TransactionService {
         String accountId = txn.getSourceAccountId();
 
         // Pessimistic lock: SELECT FOR UPDATE prevents concurrent modification
-        Account account = accountRepo.findByIdForUpdate(conn, accountId)
-                .orElseThrow(() -> new AccountNotFoundException(accountId, txn.getTransactionId()));
+        Account account = lockAccountForUpdate(conn, accountId, txn.getTransactionId());
 
         validateAccountActive(account, txn.getTransactionId());
 
@@ -268,20 +266,25 @@ public class TransactionService {
         String sourceId = txn.getSourceAccountId();
         String destId   = txn.getDestAccountId();
 
-        // Deterministic locking order: always lock lower account_id first to prevent deadlock
-        String firstLock  = sourceId.compareTo(destId) <= 0 ? sourceId : destId;
-        String secondLock = sourceId.compareTo(destId) <= 0 ? destId   : sourceId;
+        /*
+         * Deterministic Lock Ordering (Deadlock Prevention):
+         * Suppose Thread A transfers ACC1001 -> ACC2001 and Thread B transfers ACC2001 -> ACC1001.
+         * Without ordering, Thread A could lock ACC1001 while Thread B locks ACC2001, causing a
+         * circular wait (deadlock) when each requests the other's row lock.
+         * By always acquiring SELECT FOR UPDATE in ascending lexicographical account_id order,
+         * both threads request ACC1001 first and ACC2001 second, eliminating circular wait.
+         */
+        boolean sourceFirst = sourceId.compareTo(destId) <= 0;
+        String firstLock  = sourceFirst ? sourceId : destId;
+        String secondLock = sourceFirst ? destId   : sourceId;
 
         log.debug("TRANSFER locking order: first={} second={}", firstLock, secondLock);
 
-        Account first  = accountRepo.findByIdForUpdate(conn, firstLock)
-                .orElseThrow(() -> new AccountNotFoundException(firstLock, txn.getTransactionId()));
-        Account second = accountRepo.findByIdForUpdate(conn, secondLock)
-                .orElseThrow(() -> new AccountNotFoundException(secondLock, txn.getTransactionId()));
+        Account first  = lockAccountForUpdate(conn, firstLock, txn.getTransactionId());
+        Account second = lockAccountForUpdate(conn, secondLock, txn.getTransactionId());
 
-        // Map back to source/dest
-        Account sourceAccount = firstLock.equals(sourceId) ? first : second;
-        Account destAccount   = firstLock.equals(destId)   ? first : second;
+        Account sourceAccount = sourceFirst ? first  : second;
+        Account destAccount   = sourceFirst ? second : first;
 
         validateAccountActive(sourceAccount, txn.getTransactionId());
         validateAccountActive(destAccount,   txn.getTransactionId());
@@ -334,6 +337,11 @@ public class TransactionService {
                 && txn.getSourceAccountId() != null
                 && txn.getSourceAccountId().equals(txn.getDestAccountId()))
             throw new InvalidTransactionException("source and destination accounts must differ", txnId);
+    }
+
+    private Account lockAccountForUpdate(Connection conn, String accountId, String txnId) throws SQLException {
+        return accountRepo.findByIdForUpdate(conn, accountId)
+                .orElseThrow(() -> new AccountNotFoundException(accountId, txnId));
     }
 
     private void validateAccountActive(Account account, String txnId) {
