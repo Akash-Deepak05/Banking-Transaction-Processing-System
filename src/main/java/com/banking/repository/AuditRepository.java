@@ -55,24 +55,33 @@ public class AuditRepository {
     }
 
     /**
-     * Inserts a failed transaction record (uses its own connection after a rollback).
+     * Inserts or updates a failed transaction record (uses its own connection after a rollback).
+     * Uses portable UPDATE-then-INSERT for PostgreSQL, MySQL, and H2 compatibility.
      */
     public void insertFailure(FailedTransaction failure) {
-        String sql = "INSERT INTO failed_transaction " +
+        String updateSql = "UPDATE failed_transaction SET retry_count = retry_count + 1, " +
+                "error_category = ?, error_reason = ? WHERE transaction_id = ?";
+        String insertSql = "INSERT INTO failed_transaction " +
                 "(transaction_id, error_category, error_reason, stack_trace, retry_count, created_at) " +
-                "VALUES (?, ?, ?, ?, ?, NOW()) " +
-                "ON CONFLICT (transaction_id) DO UPDATE SET " +
-                "  retry_count = failed_transaction.retry_count + 1, " +
-                "  error_reason = EXCLUDED.error_reason";
-        try (Connection conn = dataSource.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
+                "VALUES (?, ?, ?, ?, ?, NOW())";
+        try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(true);
-            ps.setString(1, failure.getTransactionId());
-            ps.setString(2, failure.getErrorCategory().name());
-            ps.setString(3, failure.getErrorReason());
-            ps.setString(4, failure.getStackTrace());
-            ps.setInt(5, failure.getRetryCount());
-            ps.executeUpdate();
+            try (PreparedStatement ups = conn.prepareStatement(updateSql)) {
+                ups.setString(1, failure.getErrorCategory().name());
+                ups.setString(2, failure.getErrorReason());
+                ups.setString(3, failure.getTransactionId());
+                if (ups.executeUpdate() > 0) {
+                    return;
+                }
+            }
+            try (PreparedStatement ins = conn.prepareStatement(insertSql)) {
+                ins.setString(1, failure.getTransactionId());
+                ins.setString(2, failure.getErrorCategory().name());
+                ins.setString(3, failure.getErrorReason());
+                ins.setString(4, failure.getStackTrace());
+                ins.setInt(5, failure.getRetryCount());
+                ins.executeUpdate();
+            }
         } catch (SQLException e) {
             // Log but don't rethrow - failure recording must not mask the original error
             log.error("Failed to persist failure record for txn={}: {}",

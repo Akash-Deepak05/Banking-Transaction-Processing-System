@@ -12,11 +12,10 @@ import org.slf4j.LoggerFactory;
 import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.sql.Connection;
-import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.SQLIntegrityConstraintViolationException;
-import java.time.LocalDateTime;
 import java.util.Arrays;
+import java.util.Optional;
 
 /**
  * Core transaction service - implements the safe processing sequence:
@@ -120,24 +119,31 @@ public class TransactionService {
                 // changing isolation level once a transaction has already begun.
 
                 // ---- STEP 1: Idempotency check (application level) ----
-                if (txnRepo.existsById(conn, txnId)) {
+                Optional<Transaction.Status> existingStatus = txnRepo.findStatusById(conn, txnId);
+                if (existingStatus.isPresent()) {
                     conn.rollback();
                     long duration = System.currentTimeMillis() - startTime;
                     LogContext.setResult("DUPLICATE");
                     LogContext.setDuration(duration);
-                    log.warn("Duplicate transaction rejected: txnId={}", txnId);
+                    LogContext.setErrorCategory("DUPLICATE_TRANSACTION");
+                    log.warn("Duplicate transaction rejected: txnId={} existingStatus={} duration={}ms",
+                            txnId, existingStatus.get(), duration);
                     throw new DuplicateTransactionException(txnId);
                 }
 
                 // ---- STEP 2: Insert transaction record (PENDING) ----
-                // The PRIMARY KEY constraint is the second idempotency guard.
+                // The PRIMARY KEY constraint is the second idempotency guard for concurrent races.
                 txn.setStatus(Transaction.Status.PENDING);
                 try {
                     txnRepo.insert(conn, txn);
                 } catch (SQLException e) {
                     if (isDuplicateKeyError(e)) {
                         conn.rollback();
-                        log.warn("DB-level duplicate key for txnId={}", txnId);
+                        long duration = System.currentTimeMillis() - startTime;
+                        LogContext.setResult("DUPLICATE");
+                        LogContext.setDuration(duration);
+                        LogContext.setErrorCategory("DUPLICATE_TRANSACTION");
+                        log.warn("DB-level duplicate key caught for txnId={} duration={}ms", txnId, duration);
                         throw new DuplicateTransactionException(txnId);
                     }
                     throw e;
@@ -382,33 +388,15 @@ public class TransactionService {
     }
 
     /**
-     * Upserts the banking_transaction row (may not exist after rollback) then sets final status.
-     * Uses ON CONFLICT so it is safe whether or not the row already exists.
+     * Delegates to TransactionRepository to upsert the final REJECTED/FAILED status
+     * on a fresh auto-commit connection after rollback.
      */
     private void updateStatusAfterFailure(Transaction txn, Transaction.Status status, String errorMsg) {
-        String upsertSql =
-            "INSERT INTO banking_transaction " +
-            "  (transaction_id, source_account_id, dest_account_id, transaction_type, " +
-            "   amount, status, channel, error_message, created_at, processed_at) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW()) " +
-            "ON CONFLICT (transaction_id) DO UPDATE SET " +
-            "  status = EXCLUDED.status, " +
-            "  error_message = EXCLUDED.error_message, " +
-            "  processed_at = NOW()";
+        String truncatedMsg = errorMsg != null && errorMsg.length() > 490
+                ? errorMsg.substring(0, 490) : errorMsg;
         try (Connection conn = dataSource.getConnection()) {
             conn.setAutoCommit(true);
-            try (PreparedStatement ps = conn.prepareStatement(upsertSql)) {
-                ps.setString(1, txn.getTransactionId());
-                ps.setString(2, txn.getSourceAccountId());
-                ps.setString(3, txn.getDestAccountId());
-                ps.setString(4, txn.getTransactionType().name());
-                ps.setBigDecimal(5, txn.getAmount());
-                ps.setString(6, status.name());
-                ps.setString(7, txn.getChannel() != null ? txn.getChannel().name() : "SYSTEM");
-                ps.setString(8, errorMsg != null && errorMsg.length() > 490
-                        ? errorMsg.substring(0, 490) : errorMsg);
-                ps.executeUpdate();
-            }
+            txnRepo.upsertFailureStatus(conn, txn, status, truncatedMsg);
         } catch (SQLException ex) {
             log.error("Failed to persist failure status for txnId={}: {}",
                     txn.getTransactionId(), ex.getMessage());
