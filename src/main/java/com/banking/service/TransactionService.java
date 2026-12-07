@@ -13,8 +13,7 @@ import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.sql.SQLIntegrityConstraintViolationException;
-import java.util.Arrays;
+
 import java.util.Optional;
 
 /**
@@ -71,21 +70,20 @@ public class TransactionService {
     // ============================================================
 
     public TransactionResult deposit(Transaction txn) {
-        validate(txn, false, true);
-        return execute(txn);
+        return execute(txn, Transaction.Type.DEPOSIT);
     }
 
     public TransactionResult withdraw(Transaction txn) {
-        validate(txn, true, false);
-        return execute(txn);
+        return execute(txn, Transaction.Type.WITHDRAWAL);
     }
 
     public TransactionResult transfer(Transaction txn) {
-        validate(txn, true, true);
-        return execute(txn);
+        return execute(txn, Transaction.Type.TRANSFER);
     }
 
     public TransactionResult process(Transaction txn) {
+        if (txn == null || txn.getTransactionType() == null)
+            throw new InvalidTransactionException("transaction type is required", txn == null ? "UNKNOWN" : txn.getTransactionId());
         switch (txn.getTransactionType()) {
             case DEPOSIT:    return deposit(txn);
             case WITHDRAWAL: return withdraw(txn);
@@ -99,18 +97,22 @@ public class TransactionService {
     // CORE PROCESSING
     // ============================================================
 
-    private TransactionResult execute(Transaction txn) {
+    private TransactionResult execute(Transaction txn, Transaction.Type expectedType) {
+        if (txn == null || txn.getTransactionId() == null || txn.getTransactionId().isBlank()
+                || txn.getTransactionId().length() > 50)
+            throw new InvalidTransactionException("transactionId must contain 1 to 50 characters", "UNKNOWN");
         final String txnId = txn.getTransactionId();
         long startTime = System.currentTimeMillis();
 
         try (LogContext ctx = LogContext.of(txnId,
                 txn.getSourceAccountId() != null ? txn.getSourceAccountId() : txn.getDestAccountId(),
-                txn.getTransactionType().name())) {
+                expectedType.name())) {
 
             log.info("Processing transaction: type={} amount={} source={} dest={}",
                     txn.getTransactionType(), txn.getAmount(),
                     txn.getSourceAccountId(), txn.getDestAccountId());
 
+            boolean validLedgerFields = false;
             Connection conn = null;
             try {
                 conn = dataSource.getConnection();
@@ -131,6 +133,14 @@ public class TransactionService {
                     throw new DuplicateTransactionException(txnId);
                 }
 
+                if (txn.getTransactionType() != expectedType)
+                    throw new InvalidTransactionException("Unexpected transaction type", txnId);
+                validate(txn, expectedType != Transaction.Type.DEPOSIT, expectedType != Transaction.Type.WITHDRAWAL);
+                validLedgerFields = true;
+                // Lock accounts in a deterministic order before the ledger's foreign-key checks.
+                // A conflicting transaction ID rolls back these uncommitted balance changes.
+                TransactionResult result = applyOperation(conn, txn, startTime);
+
                 // ---- STEP 2: Insert transaction record (PENDING) ----
                 // The PRIMARY KEY constraint is the second idempotency guard for concurrent races.
                 txn.setStatus(Transaction.Status.PENDING);
@@ -148,9 +158,6 @@ public class TransactionService {
                     }
                     throw e;
                 }
-
-                // ---- STEP 3: Lock accounts and apply operation ----
-                TransactionResult result = applyOperation(conn, txn, startTime);
 
                 // ---- STEP 4: Write audit record (same transaction) ----
                 TransactionAudit audit = buildAudit(txn, result, startTime);
@@ -175,8 +182,7 @@ public class TransactionService {
             } catch (InsufficientBalanceException | InvalidTransactionException | AccountNotFoundException e) {
                 // Business rule rejection - rollback monetary changes, record failure
                 safeRollback(conn);
-                updateStatusAfterFailure(txn, Transaction.Status.REJECTED, e.getMessage());
-                recordFailure(txnId, e.getErrorCategory(), e.getMessage(), e);
+                persistFailure(conn, txn, Transaction.Status.REJECTED, e, validLedgerFields && !(e instanceof AccountNotFoundException));
                 long duration = System.currentTimeMillis() - startTime;
                 LogContext.setResult("REJECTED");
                 LogContext.setDuration(duration);
@@ -187,8 +193,7 @@ public class TransactionService {
 
             } catch (SQLException e) {
                 safeRollback(conn);
-                updateStatusAfterFailure(txn, Transaction.Status.FAILED, e.getMessage());
-                recordFailure(txnId, "SYSTEM_ERROR", "SQL error: " + e.getMessage(), e);
+                persistFailure(conn, txn, Transaction.Status.FAILED, e, validLedgerFields);
                 long duration = System.currentTimeMillis() - startTime;
                 LogContext.setResult("FAILED");
                 LogContext.setDuration(duration);
@@ -329,12 +334,16 @@ public class TransactionService {
     // ============================================================
 
     private void validate(Transaction txn, boolean requireSource, boolean requireDest) {
-        if (txn == null) throw new InvalidTransactionException("Transaction is null", "UNKNOWN");
         String txnId = txn.getTransactionId();
-        if (txnId == null || txnId.isBlank())
-            throw new InvalidTransactionException("transactionId is missing", "UNKNOWN");
         if (txn.getAmount() == null || txn.getAmount().compareTo(BigDecimal.ZERO) <= 0)
             throw new InvalidTransactionException("amount must be positive", txnId);
+        BigDecimal amount = txn.getAmount().stripTrailingZeros();
+        if (amount.scale() > 2 || amount.precision() - (long) amount.scale() > 16)
+            throw new InvalidTransactionException("amount must fit NUMERIC(18,2)", txnId);
+        if (txn.getReferenceNote() != null && txn.getReferenceNote().length() > 255)
+            throw new InvalidTransactionException("referenceNote is too long", txnId);
+        if ((!requireSource && txn.getSourceAccountId() != null) || (!requireDest && txn.getDestAccountId() != null))
+            throw new InvalidTransactionException("Unexpected account for transaction type", txnId);
         if (requireSource && (txn.getSourceAccountId() == null || txn.getSourceAccountId().isBlank()))
             throw new InvalidTransactionException("sourceAccountId is required for " + txn.getTransactionType(), txnId);
         if (requireDest && (txn.getDestAccountId() == null || txn.getDestAccountId().isBlank()))
@@ -359,8 +368,7 @@ public class TransactionService {
     private boolean isDuplicateKeyError(SQLException e) {
         // PostgreSQL: 23505, MySQL: 1062
         return "23505".equals(e.getSQLState())
-                || (e.getErrorCode() == 1062)
-                || e instanceof SQLIntegrityConstraintViolationException;
+                || e.getErrorCode() == 1062;
     }
 
     private void safeRollback(Connection conn) {
@@ -374,32 +382,26 @@ public class TransactionService {
         }
     }
 
-    private void recordFailure(String txnId, String category, String reason, Exception e) {
-        FailedTransaction failure = new FailedTransaction(
-                txnId,
-                FailedTransaction.ErrorCategory.valueOf(category),
-                reason
-        );
-        if (e != null) {
-            String st = Arrays.toString(e.getStackTrace());
-            failure.setStackTrace(st.length() > 2000 ? st.substring(0, 2000) : st);
-        }
-        auditRepo.insertFailure(failure);
-    }
-
-    /**
-     * Delegates to TransactionRepository to upsert the final REJECTED/FAILED status
-     * on a fresh auto-commit connection after rollback.
-     */
-    private void updateStatusAfterFailure(Transaction txn, Transaction.Status status, String errorMsg) {
-        String truncatedMsg = errorMsg != null && errorMsg.length() > 490
-                ? errorMsg.substring(0, 490) : errorMsg;
-        try (Connection conn = dataSource.getConnection()) {
-            conn.setAutoCommit(true);
-            txnRepo.upsertFailureStatus(conn, txn, status, truncatedMsg);
+    private void persistFailure(Connection conn, Transaction txn, Transaction.Status status, Exception error, boolean writeLedger) {
+        if (conn == null) return;
+        String reason = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+        reason = reason.substring(0, Math.min(reason.length(), 500));
+        String category = error instanceof BankingException be ? be.getErrorCategory() : "SYSTEM_ERROR";
+        try {
+            // Invalid input may have no valid ledger row (missing account or invalid amount).
+            if (writeLedger) {
+                txn.setStatus(status);
+                txnRepo.insert(conn, txn);
+                txnRepo.updateStatus(conn, txn.getTransactionId(), status, reason);
+            }
+            FailedTransaction failure = new FailedTransaction(txn.getTransactionId(),
+                    FailedTransaction.ErrorCategory.valueOf(category), reason);
+            auditRepo.insertFailure(conn, failure);
+            conn.commit();
         } catch (SQLException ex) {
-            log.error("Failed to persist failure status for txnId={}: {}",
-                    txn.getTransactionId(), ex.getMessage());
+            safeRollback(conn);
+            if (isDuplicateKeyError(ex)) throw new DuplicateTransactionException(txn.getTransactionId());
+            log.error("Failed to record outcome for txnId={}", txn.getTransactionId(), ex);
         }
     }
 

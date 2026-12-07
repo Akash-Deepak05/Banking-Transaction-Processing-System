@@ -58,6 +58,14 @@ class TransactionServiceTest extends BaseIntegrationTest {
     }
 
     @Test
+    void fractionalCent_isRejectedWithoutChangingBalance() throws Exception {
+        Transaction txn = Transaction.deposit("DEP-TS-SCALE", "TS_ACC001", new BigDecimal("0.005"));
+        BigDecimal before = getBalance("TS_ACC001");
+        assertThrows(InvalidTransactionException.class, () -> service.deposit(txn));
+        assertEquals(before, getBalance("TS_ACC001"));
+    }
+
+    @Test
     @Order(3)
     @DisplayName("Deposit: Negative amount throws InvalidTransactionException")
     void deposit_negativeAmount_throwsException() {
@@ -71,6 +79,7 @@ class TransactionServiceTest extends BaseIntegrationTest {
     void deposit_nonExistentAccount_throwsException() {
         Transaction txn = Transaction.deposit("DEP-TS-NA", "NONEXIST", new BigDecimal("100.00"));
         assertThrows(AccountNotFoundException.class, () -> service.deposit(txn));
+        assertThrows(DuplicateTransactionException.class, () -> service.deposit(txn));
     }
 
     @Test

@@ -76,9 +76,10 @@ public class TransactionRepository {
      * Used by idempotency checks to log and report the prior outcome.
      */
     public Optional<Transaction.Status> findStatusById(Connection conn, String transactionId) throws SQLException {
-        String sql = "SELECT status FROM banking_transaction WHERE transaction_id = ?";
+        String sql = "SELECT status FROM banking_transaction WHERE transaction_id = ? UNION ALL SELECT 'REJECTED' FROM failed_transaction WHERE transaction_id = ?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, transactionId);
+            ps.setString(2, transactionId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) {
                     return Optional.of(Transaction.Status.valueOf(rs.getString("status")));
@@ -86,41 +87,6 @@ public class TransactionRepository {
             }
         }
         return Optional.empty();
-    }
-
-    /**
-     * Inserts or updates a failed/rejected transaction status portably
-     * (works across PostgreSQL, MySQL, and H2).
-     */
-    public void upsertFailureStatus(Connection conn, Transaction txn,
-                                    Transaction.Status status, String errorMsg) throws SQLException {
-        String updateSql = "UPDATE banking_transaction SET status = ?, error_message = ?, processed_at = NOW() " +
-                           "WHERE transaction_id = ?";
-        try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
-            ps.setString(1, status.name());
-            ps.setString(2, errorMsg);
-            ps.setString(3, txn.getTransactionId());
-            if (ps.executeUpdate() > 0) {
-                return;
-            }
-        }
-
-        String insertSql = "INSERT INTO banking_transaction " +
-                "(transaction_id, source_account_id, dest_account_id, transaction_type, " +
-                " amount, status, channel, reference_note, error_message, created_at, processed_at) " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())";
-        try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
-            ps.setString(1, txn.getTransactionId());
-            ps.setString(2, txn.getSourceAccountId());
-            ps.setString(3, txn.getDestAccountId());
-            ps.setString(4, txn.getTransactionType().name());
-            ps.setBigDecimal(5, txn.getAmount());
-            ps.setString(6, status.name());
-            ps.setString(7, txn.getChannel() != null ? txn.getChannel().name() : "SYSTEM");
-            ps.setString(8, txn.getReferenceNote());
-            ps.setString(9, errorMsg);
-            ps.executeUpdate();
-        }
     }
 
     /**

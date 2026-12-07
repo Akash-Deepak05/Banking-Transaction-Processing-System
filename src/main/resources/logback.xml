@@ -4,7 +4,7 @@
     <!-- Console Appender with structured JSON-like output -->
     <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
-            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - txnId=%X{transactionId} account=%X{accountId} op=%X{operation} result=%X{result} duration=%X{duration}ms - %msg%n</pattern>
+            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - txnId=%X{transactionId} account=%X{accountId} op=%X{operation} result=%X{result} errorCategory=%X{errorCategory} duration=%X{duration}ms - %msg%n</pattern>
         </encoder>
     </appender>
 
@@ -16,7 +16,7 @@
             <maxHistory>30</maxHistory>
         </rollingPolicy>
         <encoder>
-            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - txnId=%X{transactionId} account=%X{accountId} op=%X{operation} result=%X{result} duration=%X{duration}ms - %msg%n</pattern>
+            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - txnId=%X{transactionId} account=%X{accountId} op=%X{operation} result=%X{result} errorCategory=%X{errorCategory} duration=%X{duration}ms - %msg%n</pattern>
         </encoder>
     </appender>
 

@@ -68,7 +68,7 @@ class ConcurrencyTest extends BaseIntegrationTest {
                             new BigDecimal("7000.00"));
                     service.withdraw(txn);
                     return true;
-                } catch (Exception e) {
+                } catch (InsufficientBalanceException e) {
                     return false;
                 }
             };
@@ -81,7 +81,7 @@ class ConcurrencyTest extends BaseIntegrationTest {
                             new BigDecimal("5000.00"));
                     service.withdraw(txn);
                     return true;
-                } catch (Exception e) {
+                } catch (InsufficientBalanceException e) {
                     return false;
                 }
             };
@@ -94,7 +94,8 @@ class ConcurrencyTest extends BaseIntegrationTest {
             startLatch.countDown();
 
             int runSuccesses = 0;
-            if (f1.get(10, TimeUnit.SECONDS)) runSuccesses++;
+            boolean sevenThousandWon = f1.get(10, TimeUnit.SECONDS);
+            if (sevenThousandWon) runSuccesses++;
             if (f2.get(10, TimeUnit.SECONDS)) runSuccesses++;
             executor.shutdown();
             executor.awaitTermination(5, TimeUnit.SECONDS);
@@ -104,8 +105,7 @@ class ConcurrencyTest extends BaseIntegrationTest {
             // Core invariants:
             assertEquals(1, runSuccesses,
                     "Run " + run + ": Exactly 1 withdrawal must succeed, got " + runSuccesses);
-            assertTrue(finalBalance.compareTo(BigDecimal.ZERO) >= 0,
-                    "Run " + run + ": Balance must not be negative, was " + finalBalance);
+            assertEquals(new BigDecimal(sevenThousandWon ? "3000.00" : "5000.00"), finalBalance);
         }
 
         log.info("✓ MANDATORY concurrency test passed: invariant proven over 10 runs");
@@ -198,7 +198,7 @@ class ConcurrencyTest extends BaseIntegrationTest {
                             "CC_ACC003", depositAmount);
                     service.deposit(txn);
                     return true;
-                } catch (Exception e) {
+                } catch (InsufficientBalanceException e) {
                     return false;
                 }
             }));
@@ -239,14 +239,10 @@ class ConcurrencyTest extends BaseIntegrationTest {
             final String src = idx % 2 == 0 ? "CC_ACC001" : "CC_ACC002";
             final String dst = idx % 2 == 0 ? "CC_ACC002" : "CC_ACC001";
             futures.add(executor.submit(() -> {
-                try {
-                    Transaction txn = Transaction.transfer(
-                            "CC-TRF-" + idx + "-" + System.nanoTime(),
-                            src, dst, new BigDecimal("100.00"));
-                    service.transfer(txn);
-                } catch (Exception e) {
-                    // Some may fail due to insufficient balance - that's OK
-                }
+                Transaction txn = Transaction.transfer(
+                        "CC-TRF-" + idx + "-" + System.nanoTime(),
+                        src, dst, new BigDecimal("100.00"));
+                service.transfer(txn);
             }));
         }
 

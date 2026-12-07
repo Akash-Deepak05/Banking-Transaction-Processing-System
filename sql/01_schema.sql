@@ -121,7 +121,7 @@ CREATE TABLE failed_transaction (
     retry_count         INT             NOT NULL DEFAULT 0,
     created_at          TIMESTAMP       NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    CONSTRAINT fk_failed_transaction FOREIGN KEY (transaction_id) REFERENCES banking_transaction(transaction_id),
+    -- Rejected requests can reference an unknown account and have no valid ledger row.
     CONSTRAINT chk_error_category CHECK (error_category IN (
         'INSUFFICIENT_BALANCE', 'ACCOUNT_NOT_FOUND', 'INVALID_TRANSACTION',
         'DUPLICATE_TRANSACTION', 'ACCOUNT_INACTIVE', 'SYSTEM_ERROR',
