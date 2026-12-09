@@ -22,3 +22,8 @@ Thumbs.db
 # Environment / local overrides
 .env
 *.local
+
+# Frontend (Node / Vite)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/

@@ -1,7 +1,9 @@
 package com.banking;
 
+import com.banking.api.RestApiServer;
 import com.banking.config.DatabaseConfig;
 import com.banking.model.Transaction;
+import com.banking.repository.ReportRepository;
 import com.banking.service.ConcurrentTransactionProcessor;
 import com.banking.service.TransactionResult;
 import com.banking.service.TransactionService;
@@ -11,13 +13,13 @@ import org.slf4j.LoggerFactory;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
+import java.util.Arrays;
+import java.util.concurrent.CountDownLatch;
 
 /**
  * Main entry point for the Banking Transaction Processing System.
- * Demonstrates core operations, then runs the performance test.
- *
- * Usage:
- *   mvn package && java -jar target/banking-transaction-system-1.0.0.jar
+ * Starts the embedded JDK HttpServer REST API on port 8080 by default,
+ * or runs the one-shot CLI demo when invoked with `--demo`.
  */
 public class BankingApplication {
 
@@ -29,19 +31,30 @@ public class BankingApplication {
         log.info("=".repeat(60));
 
         DataSource ds = DatabaseConfig.getDataSource();
-        TransactionService service = new TransactionService(ds);
 
-        // ---- Demo: Basic operations ----
-        demonstrateBasicOperations(service);
+        if (Arrays.asList(args).contains("--demo")) {
+            TransactionService service = new TransactionService(ds);
+            demonstrateBasicOperations(service);
+            demonstrateConcurrencyTest(ds, service);
+            demonstrateIdempotency(service);
+            log.info("Application demo complete.");
+            DatabaseConfig.close();
+            return;
+        }
 
-        // ---- Demo: Concurrency test (mandatory scenario) ----
-        demonstrateConcurrencyTest(ds, service);
+        int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8080"));
+        RestApiServer apiServer = new RestApiServer(port, ds);
+        CountDownLatch keepAlive = new CountDownLatch(1);
 
-        // ---- Demo: Idempotency ----
-        demonstrateIdempotency(service);
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            log.info("Shutdown signal received...");
+            apiServer.stop();
+            DatabaseConfig.close();
+            keepAlive.countDown();
+        }, "shutdown-hook"));
 
-        log.info("Application demo complete.");
-        DatabaseConfig.close();
+        apiServer.start();
+        keepAlive.await();
     }
 
     private static void demonstrateBasicOperations(TransactionService service) {
@@ -49,19 +62,19 @@ public class BankingApplication {
 
         // Deposit
         Transaction deposit = Transaction.deposit(
-                TransactionIdGenerator.nextId(), "ACC1001", new BigDecimal("5000.00"));
+                TransactionIdGenerator.nextUuidId(), "ACC1001", new BigDecimal("5000.00"));
         TransactionResult r1 = service.deposit(deposit);
         log.info("Deposit result: {}", r1);
 
         // Withdrawal
         Transaction withdrawal = Transaction.withdrawal(
-                TransactionIdGenerator.nextId(), "ACC1001", new BigDecimal("1000.00"));
+                TransactionIdGenerator.nextUuidId(), "ACC1001", new BigDecimal("1000.00"));
         TransactionResult r2 = service.withdraw(withdrawal);
         log.info("Withdrawal result: {}", r2);
 
         // Transfer
         Transaction transfer = Transaction.transfer(
-                TransactionIdGenerator.nextId(), "ACC1001", "ACC2001", new BigDecimal("2000.00"));
+                TransactionIdGenerator.nextUuidId(), "ACC1001", "ACC2001", new BigDecimal("2000.00"));
         TransactionResult r3 = service.transfer(transfer);
         log.info("Transfer result: {}", r3);
     }
@@ -69,11 +82,12 @@ public class BankingApplication {
     private static void demonstrateConcurrencyTest(DataSource ds, TransactionService service) throws Exception {
         log.info("\n--- Mandatory Concurrency Test: ₹10,000 account, concurrent ₹7,000 + ₹5,000 withdrawals ---");
 
+        new ReportRepository(ds).resetAccountBalance("ACC_CONC", new BigDecimal("10000.00"));
         try (ConcurrentTransactionProcessor proc = new ConcurrentTransactionProcessor(service, 2)) {
             Transaction w1 = Transaction.withdrawal(
-                    "CONC-TEST-001", "ACC_CONC", new BigDecimal("7000.00"));
+                    TransactionIdGenerator.nextUuidId(), "ACC_CONC", new BigDecimal("7000.00"));
             Transaction w2 = Transaction.withdrawal(
-                    "CONC-TEST-002", "ACC_CONC", new BigDecimal("5000.00"));
+                    TransactionIdGenerator.nextUuidId(), "ACC_CONC", new BigDecimal("5000.00"));
 
             var f1 = proc.submit(w1);
             var f2 = proc.submit(w2);
@@ -97,7 +111,7 @@ public class BankingApplication {
 
     private static void demonstrateIdempotency(TransactionService service) {
         log.info("\n--- Idempotency Demo ---");
-        String sameId = "IDEM-DEMO-001";
+        String sameId = TransactionIdGenerator.nextUuidId();
         Transaction t1 = Transaction.deposit(sameId, "ACC1001", new BigDecimal("1000.00"));
         Transaction t2 = Transaction.deposit(sameId, "ACC1001", new BigDecimal("1000.00")); // duplicate
 
@@ -111,7 +125,7 @@ public class BankingApplication {
         try {
             service.deposit(t2);
             log.error("FAIL: Duplicate should have been rejected!");
-        } catch (Exception e) {
+        } catch (com.banking.exception.DuplicateTransactionException e) {
             log.info("✓ PASS: Duplicate correctly rejected: {}", e.getMessage());
         }
     }

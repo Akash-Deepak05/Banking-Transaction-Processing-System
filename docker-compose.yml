@@ -39,6 +39,18 @@ services:
     networks:
       - banking-net
 
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: banking-frontend
+    depends_on:
+      - banking-app
+    ports:
+      - "3000:80"
+    networks:
+      - banking-net
+
 volumes:
   postgres_data:
 
