@@ -97,6 +97,10 @@ public class RestApiServer {
         log.info("REST API server listening on http://0.0.0.0:{}", port);
     }
 
+    int boundPort() {
+        return server.getAddress().getPort();
+    }
+
     public void stop() {
         if (server != null) {
             server.stop(2);
@@ -201,12 +205,8 @@ public class RestApiServer {
             m.put("thread", Thread.currentThread().getName());
             return m;
         } catch (BankingException e) {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("transactionId", txnId);
+            Map<String, Object> m = errorBody(e);
             m.put("amount", amount);
-            m.put("status", "REJECTED");
-            m.put("errorCategory", e.getErrorCategory());
-            m.put("message", e.getMessage());
             m.put("thread", Thread.currentThread().getName());
             return m;
         } catch (Exception e) {
@@ -250,12 +250,8 @@ public class RestApiServer {
         try {
             TransactionResult res = transactionService.deposit(Transaction.deposit(txnId, accountId, amount));
             return toResultMap(res);
-        } catch (DuplicateTransactionException e) {
-            return Map.of("transactionId", txnId, "status", "DUPLICATE",
-                    "errorCategory", e.getErrorCategory(), "message", e.getMessage());
         } catch (BankingException e) {
-            return Map.of("transactionId", txnId, "status", "REJECTED",
-                    "errorCategory", e.getErrorCategory(), "message", e.getMessage());
+            return errorBody(e);
         }
     }
 
@@ -350,7 +346,10 @@ public class RestApiServer {
 
     private Map<String, Object> errorBody(BankingException e) {
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("status", e instanceof DuplicateTransactionException ? "DUPLICATE" : "REJECTED");
+        String status = "REJECTED";
+        if (e instanceof DuplicateTransactionException) status = "DUPLICATE";
+        else if ("SYSTEM_ERROR".equals(e.getErrorCategory())) status = "FAILED";
+        m.put("status", status);
         m.put("errorCategory", e.getErrorCategory());
         m.put("transactionId", e.getTransactionId());
         m.put("message", e.getMessage());

@@ -59,11 +59,11 @@ A failed request may have no valid ledger row, for example when the account does
 **Prerequisites:** Docker Desktop installed and running.
 
 ```bash
-# 1. Navigate to the project
-cd banking-system
+# 1. From a new clone, enter the repository root
+cd Banking-Transaction-Processing-System
 
 # 2. Start PostgreSQL (:5432), Java REST API (:8080), and React UI (:3000)
-docker-compose up --build
+docker compose up --build -d
 
 # 3. Open the React Dashboard in your browser:
 #    http://localhost:3000
