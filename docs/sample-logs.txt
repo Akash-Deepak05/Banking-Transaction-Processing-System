@@ -1,0 +1,19 @@
+2026-11-25 18:35:12.001 [txn-worker-1] INFO  c.b.service.TransactionService - txnId=TXN100234 account=ACC1001 op=WITHDRAWAL result= duration=ms - Processing transaction: type=WITHDRAWAL amount=12500.00 source=ACC1001 dest=null
+2026-11-25 18:35:12.004 [txn-worker-1] DEBUG c.b.service.TransactionService - txnId=TXN100234 account=ACC1001 op=WITHDRAWAL result= duration=ms - WITHDRAWAL applied: account=ACC1001 balanceBefore=100000.00 balanceAfter=87500.00
+2026-11-25 18:35:12.009 [txn-worker-1] INFO  c.b.service.TransactionService - txnId=TXN100234 account=ACC1001 op=WITHDRAWAL result=SUCCESS duration=8ms - Transaction committed successfully: txnId=TXN100234 duration=8ms
+
+2026-11-25 18:35:12.012 [txn-worker-2] INFO  c.b.service.TransactionService - txnId=TXN100235 account=ACC1001 op=DEPOSIT result= duration=ms - Processing transaction: type=DEPOSIT amount=5000.00 source=null dest=ACC1001
+2026-11-25 18:35:12.019 [txn-worker-2] INFO  c.b.service.TransactionService - txnId=TXN100235 account=ACC1001 op=DEPOSIT result=SUCCESS duration=7ms - Transaction committed successfully: txnId=TXN100235 duration=7ms
+
+2026-11-25 18:35:12.021 [txn-worker-3] INFO  c.b.service.TransactionService - txnId=TXN100236 account=ACC1001 op=TRANSFER result= duration=ms - Processing transaction: type=TRANSFER amount=50000.00 source=ACC1001 dest=ACC2001
+2026-11-25 18:35:12.023 [txn-worker-3] WARN  c.b.service.TransactionService - txnId=TXN100236 account=ACC1001 op=TRANSFER result=REJECTED duration=2ms - Transaction rejected: txnId=TXN100236 reason=Insufficient balance in account [ACC1001]: available=5000.00, requested=50000.00 duration=2ms
+
+2026-11-25 18:35:12.030 [txn-worker-4] INFO  c.b.service.TransactionService - txnId=TXN100237 account=ACC_CONC op=WITHDRAWAL result= duration=ms - Processing transaction: type=WITHDRAWAL amount=7000.00 source=ACC_CONC dest=null
+2026-11-25 18:35:12.030 [txn-worker-5] INFO  c.b.service.TransactionService - txnId=TXN100238 account=ACC_CONC op=WITHDRAWAL result= duration=ms - Processing transaction: type=WITHDRAWAL amount=5000.00 source=ACC_CONC dest=null
+2026-11-25 18:35:12.038 [txn-worker-4] INFO  c.b.service.TransactionService - txnId=TXN100237 account=ACC_CONC op=WITHDRAWAL result=SUCCESS duration=8ms - Transaction committed successfully: txnId=TXN100237 duration=8ms
+2026-11-25 18:35:12.040 [txn-worker-5] WARN  c.b.service.TransactionService - txnId=TXN100238 account=ACC_CONC op=WITHDRAWAL result=REJECTED duration=10ms - Transaction rejected: txnId=TXN100238 reason=Insufficient balance in account [ACC_CONC]: available=3000.00, requested=5000.00 duration=10ms
+
+2026-11-25 18:35:12.042 [txn-worker-6] WARN  c.b.service.TransactionService - txnId=TXN100239 account=ACC1001 op=DEPOSIT result=DUPLICATE duration=1ms - Duplicate transaction rejected: txnId=TXN100239
+
+--- Error Log Sample (banking-errors.log) ---
+2026-11-25 18:35:14.001 [txn-worker-7] ERROR c.b.service.TransactionService - txnId=TXN100301 account=ACC9999 op=WITHDRAWAL errorCategory=ACCOUNT_NOT_FOUND - Account not found: [ACC9999]

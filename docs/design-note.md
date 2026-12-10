@@ -114,7 +114,7 @@ Every log line produced within a transaction carries MDC (Mapped Diagnostic Cont
 | `duration` | Processing time in ms |
 | `errorCategory` | Only on failures |
 
-**Sensitive data policy**: Account `balance` values are logged at `DEBUG` only. Customer names, full account numbers, and credentials are never logged.
+The seed data and sample logs use synthetic account IDs. The service logs those IDs in full, including in the account MDC field. DEBUG messages include balances before and after an operation. An insufficient-balance rejection can also include the available balance in its WARN message.
 
 ---
 
